@@ -6,7 +6,7 @@ on:
 jobs:
   shots:
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -14,7 +14,10 @@ jobs:
         with:
           node-version: 22
 
-      - run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+      - run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Inject tour
+        run: python3 scripts/ci_patch_shots.py
 
       - name: Prebuild
         run: npx expo prebuild --platform ios --clean --non-interactive
@@ -28,57 +31,52 @@ jobs:
           xcodebuild build -workspace "$WORKSPACE" -scheme "$SCHEME" \
             -configuration Release -sdk iphonesimulator \
             -destination "generic/platform=iOS Simulator" \
-            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO 2>&1 | tail -25
+            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO 2>&1 | tail -20
           APP=$(find "$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
           echo "app=$APP"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist" | tee "$RUNNER_TEMP/bundle.txt"
 
-      - name: Shoot phone and iPad
+      - name: Boot 6.9in simulator
         run: |
-          set +e
+          DEV=$(xcrun simctl list devices available | grep -o "iPhone 1[6-9] Pro Max" | head -1)
+          echo "dev=$DEV" >> "$GITHUB_ENV"
+          xcrun simctl boot "$DEV" || true
+          xcrun simctl bootstatus "$DEV" -b || true
+          xcrun simctl status_bar "$DEV" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 --cellularBars 4 || true
+
+      - name: Install, launch, burst capture
+        run: |
+          set -x
           BUNDLE=$(cat "$RUNNER_TEMP/bundle.txt")
           APP=$(find "$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
-          echo "bundle=$BUNDLE app=$APP"
-          mkdir -p out logs
-          shoot() {
-            NAME="$1"; TYPE="$2"
-            UDID=$(xcrun simctl create "$NAME" "$TYPE" com.apple.CoreSimulator.SimRuntime.iOS-27-0)
-            if [ -z "$UDID" ]; then echo "create failed: $NAME $TYPE"; return; fi
-            echo "created $NAME udid=$UDID"
-            xcrun simctl boot "$UDID" || true
-            xcrun simctl bootstatus "$UDID" -b
-            sleep 10
-            echo "install $NAME:"; xcrun simctl install "$UDID" "$APP"
-            for attempt in 1 2 3; do
-              echo "launch attempt $attempt for $NAME:"
-              xcrun simctl launch "$UDID" "$BUNDLE" 2>&1
-              sleep 40
-              COUNT=$(xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -c "$BUNDLE")
-              echo "running_count=$COUNT"
-              if [ "${COUNT:-0}" -gt 0 ]; then break; fi
-              echo "not running, retrying"
-            done
-            sleep 5
-            xcrun simctl io "$UDID" screenshot "out/$NAME.png"
-            xcrun simctl spawn "$UDID" log show --last 4m --style compact \
-              --predicate 'processImagePath CONTAINS "TideMath" OR senderImagePath CONTAINS "TideMath"' \
-              2>/dev/null | tail -60 > "logs/$NAME-app.log" || true
-            xcrun simctl spawn "$UDID" log show --last 4m --style compact \
-              --predicate 'eventMessage CONTAINS "TideMath"' 2>/dev/null | tail -60 > "logs/$NAME-sys.log" || true
-            ls -1t ~/Library/Logs/DiagnosticReports 2>/dev/null | head -5 > "logs/$NAME-crash-index.txt" || true
-            xcrun simctl terminate "$UDID" "$BUNDLE" 2>/dev/null || true
-            xcrun simctl shutdown "$UDID" 2>/dev/null || true
-          }
-          shoot "iphone-16-pro-max" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max
-          shoot "ipad-pro-13-m4" com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4-8GB
-          ls -l out logs
-          for f in out/*.png; do sips -g pixelWidth -g pixelHeight "$f"; done
+          OUT="$RUNNER_TEMP/shots"
+          mkdir -p "$OUT"
+          xcrun simctl uninstall "$DEV" "$BUNDLE" || true
+          xcrun simctl install "$DEV" "$APP"
+          xcrun simctl launch --terminate-running-process "$DEV" "$BUNDLE"
+          for t in $(seq 1 60); do
+            xcrun simctl io "$DEV" screenshot "$OUT/f$(printf "%02d" $t).png" >/dev/null 2>&1 || true
+            sleep 3
+          done
+          ls -1 "$OUT" | wc -l
+
+      - name: Crash reports
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/crash"
+          find ~/Library/Logs/DiagnosticReports -type f -name "*.ips" -mmin -30 -exec cp {} "$RUNNER_TEMP/crash/" \; 2>/dev/null || true
+          for f in "$RUNNER_TEMP"/crash/*.ips; do
+            [ -f "$f" ] && { echo "=== $f"; head -c 1200 "$f"; echo; }
+          done
+          true
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: tidemath-shots
+          name: shots
           path: |
-            out
-            logs
+            ${{ runner.temp }}/shots/*.png
+            ${{ runner.temp }}/crash/*.ips
           if-no-files-found: warn
+          retention-days: 7
