@@ -332,7 +332,7 @@ export default function App() {
       >
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
           <View>
-            <Text style={styles.brand}>TideMath</Text>
+            <Text style={styles.brand}>TideWindow</Text>
             <Text style={type.small}>Offline NOAA tide tables · fishing windows</Text>
           </View>
           <Pressable onPress={() => setSettingsOpen(true)} style={styles.settingsBtn} hitSlop={8}>
@@ -361,7 +361,7 @@ export default function App() {
       </ScrollView>
 
       <AiAssist
-        app="TideMath"
+        app="TideWindow"
         gutter={layout.gutter}
         bottom={28}
         hint={
