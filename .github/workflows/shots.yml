@@ -69,3 +69,62 @@ jobs:
             ${{ runner.temp }}/crash/*.ips
           if-no-files-found: warn
           retention-days: 7
+
+  ipad-shots:
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - run: npm install --no-audit --no-fund --legacy-peer-deps
+
+      - name: Inject tour
+        run: python3 scripts/ci_patch_shots.py
+
+      - name: Prebuild
+        run: npx expo prebuild --platform ios --clean --non-interactive
+
+      - name: Build, boot, capture on iPad 13-inch
+        run: |
+          set -o pipefail
+          cd ios
+          WORKSPACE=$(ls -d *.xcworkspace | head -1)
+          SCHEME="${WORKSPACE%.xcworkspace}"
+          xcodebuild build -workspace "$WORKSPACE" -scheme "$SCHEME" \
+            -configuration Release -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO 2>&1 | tail -20
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
+          BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          echo "app=$APP bundle=$BUNDLE"
+          cd ..
+          RT=$(xcrun simctl list runtimes | grep -E 'iOS 2[6-7]' | sed -E 's/.*(com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]+).*/\1/' | head -1)
+          echo "rt=$RT"
+          xcrun simctl delete TideWindow-iPad13 2>/dev/null || true
+          DEVID=$(xcrun simctl create TideWindow-iPad13 com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M4-8GB "$RT")
+          echo "dev=$DEVID"
+          xcrun simctl boot "$DEVID" || true
+          xcrun simctl bootstatus "$DEVID" -b || true
+          xcrun simctl status_bar "$DEVID" override --time "9:41" --batteryState charged --batteryLevel 100 --wifiBars 3 || true
+          OUT="$RUNNER_TEMP/ipad"
+          mkdir -p "$OUT"
+          xcrun simctl uninstall "$DEVID" "$BUNDLE" || true
+          xcrun simctl install "$DEVID" "$APP"
+          xcrun simctl launch --terminate-running-process "$DEVID" "$BUNDLE"
+          for t in $(seq 1 12); do
+            xcrun simctl io "$DEVID" screenshot "$OUT/i$(printf "%02d" $t).png" >/dev/null 2>&1 || true
+            sleep 3
+          done
+          ls -1 "$OUT" | wc -l
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ipad-shots
+          path: ${{ runner.temp }}/ipad/*.png
+          if-no-files-found: warn
+          retention-days: 7
