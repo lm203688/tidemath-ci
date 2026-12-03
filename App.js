@@ -16,6 +16,7 @@ import AiAssist from './src/AiAssist';
 import TideChart from './src/TideChart';
 import { colors, radius, shadow, type } from './src/theme';
 import { loadStore, saveStore } from './src/store';
+import { reviewOnOpen, reviewOnValue } from './src/review';
 import { DAY, countdown, fmtDay, fmtHeight, fmtRange, fmtSpan, fmtTime, localDayStartMs } from './src/format';
 import { buildStation, hilo, readHeight } from './src/engine/station';
 import { dayScore, lunarPhase, solunarWindows, sunTimes, moonTimes } from './src/engine/solunar';
@@ -63,6 +64,7 @@ export default function App() {
   const [query, setQuery] = useState('');
 
   useEffect(() => {
+    reviewOnOpen();
     const t = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(t);
   }, []);
@@ -142,6 +144,7 @@ export default function App() {
   };
 
   const pickStation = (id) => {
+    if (!store.favorites.includes(id)) reviewOnValue();
     update({ stationId: id, favorites: store.favorites.includes(id) ? store.favorites : [id, ...store.favorites] });
     setDayOffset(0);
     setPickerOpen(false);
